@@ -1,0 +1,7 @@
+pracq
+pracq.exe
+*.test
+/dist/
+/tmp/
+.DS_Store
+sat/

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# pracq pre-commit hook: auto-bump the patch version in main.go.
+#
+# Reads the current `version` constant from main.go, increments the patch
+# number, writes it back, and re-stages main.go so the bump is part of THIS
+# commit. Skips silently if main.go isn't part of the working tree.
+#
+# Install with:  git config core.hooksPath .githooks
+
+set -euo pipefail
+
+main_file="main.go"
+if [ ! -f "$main_file" ]; then
+  exit 0
+fi
+
+current=$(grep -E '^const version = "' "$main_file" | head -1 | sed -E 's/^const version = "([^"]+)"$/\1/')
+if [ -z "$current" ]; then
+  exit 0
+fi
+
+IFS='.' read -r major minor patch <<< "$current"
+patch=$((patch + 1))
+new_version="${major}.${minor}.${patch}"
+
+tmp=$(mktemp)
+sed "s/^const version = \"${current}\"$/const version = \"${new_version}\"/" "$main_file" > "$tmp"
+mv "$tmp" "$main_file"
+
+git add "$main_file"
+
+echo "pracq: bumped version ${current} → ${new_version}"
