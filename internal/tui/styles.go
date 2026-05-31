@@ -110,6 +110,26 @@ var (
 				Foreground(colMuted)
 
 	StyleBreadcrumbSep = lipgloss.NewStyle().Foreground(colMuted)
+
+	// Inline markdown styles — used by RenderInlineMD for short text.
+	// The padding(0,1) gives inline code visual separation from surrounding
+	// text via the background color, without inserting literal extra spaces.
+	StyleInlineCode = lipgloss.NewStyle().
+			Foreground(colPrimary2).
+			Background(lipgloss.Color("#262936")).
+			Padding(0, 1)
+
+	StyleInlineBold = lipgloss.NewStyle().
+			Foreground(colText).
+			Bold(true)
+
+	StyleInlineItalic = lipgloss.NewStyle().
+				Foreground(colTertiary).
+				Italic(true)
+
+	StyleInlineStrike = lipgloss.NewStyle().
+				Foreground(colMuted).
+				Strikethrough(true)
 )
 
 // --- Top status line ----------------------------------------------------------

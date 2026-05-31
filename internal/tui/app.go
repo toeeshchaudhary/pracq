@@ -105,6 +105,10 @@ type Root struct {
 	// we don't re-decode and re-resample on every Bubble Tea Update tick.
 	imgCache map[string]string
 
+	// Cache of glamour-rendered Markdown keyed by source string. Cleared on
+	// window resize since renderer wrap width changes.
+	mdCache map[string]string
+
 	// Detected once at startup.
 	isKitty bool
 }
@@ -167,13 +171,14 @@ func New(cfg Config) (*Root, error) {
 		progress: pb,
 		now:      time.Now(),
 		imgCache: map[string]string{},
+		mdCache:  map[string]string{},
 		isKitty:  os.Getenv("KITTY_WINDOW_ID") != "" || strings.Contains(os.Getenv("TERM"), "kitty"),
 	}
 	if err := r.loadDecks(); err != nil {
 		return nil, err
 	}
 	if rend, err := glamour.NewTermRenderer(
-		glamour.WithAutoStyle(),
+		glamour.WithStylesFromJSONBytes(glamourStyleJSON),
 		glamour.WithWordWrap(80),
 	); err == nil {
 		r.renderer = rend
@@ -714,7 +719,7 @@ func (r *Root) renderHomeMain() string {
 		if c.Kind == deck.KindMCQ {
 			icon = StyleInfo.Render("◇")
 		}
-		line := truncStr(strings.ReplaceAll(c.Front, "\n", " "), innerW-8)
+		line := RenderInlineMD(truncStr(strings.ReplaceAll(c.Front, "\n", " "), innerW-8))
 		b.WriteString("  " + icon + " " + StyleMuted.Render(line) + "\n")
 	}
 
@@ -1112,7 +1117,7 @@ func (r *Root) viewDeckMenu() string {
 			if c.Kind == deck.KindMCQ {
 				icon = StyleInfo.Render("◇")
 			}
-			line := truncStr(strings.ReplaceAll(c.Front, "\n", " "), innerW-14)
+			line := RenderInlineMD(truncStr(strings.ReplaceAll(c.Front, "\n", " "), innerW-14))
 			inner.WriteString("   " + icon + " " + StyleText.Render(line) + "\n")
 		}
 		if count > len(samples) {
@@ -1674,7 +1679,7 @@ func (r *Root) viewCard() string {
 					state = ChoiceDimmed
 				}
 			}
-			b.WriteString("  " + renderMCQChoice(i, ch.Text, state, s.picked != -1) + "\n")
+			b.WriteString("  " + renderMCQChoice(i, RenderInlineMD(ch.Text), state, s.picked != -1) + "\n")
 		}
 		if s.picked != -1 {
 			verdict := StyleOK.Bold(true).Render("  ✓ Correct")
@@ -2002,14 +2007,25 @@ func (r *Root) viewHelp() string {
 // ---------- Markdown ----------
 
 func (r *Root) renderMD(s string) string {
+	if s == "" {
+		return ""
+	}
+	if cached, ok := r.mdCache[s]; ok {
+		return cached
+	}
+	var out string
 	if r.renderer == nil {
-		return StyleText.Render(s) + "\n"
+		out = StyleText.Render(s) + "\n"
+	} else {
+		rendered, err := r.renderer.Render(s)
+		if err != nil {
+			out = StyleText.Render(s) + "\n"
+		} else {
+			out = strings.TrimRight(rendered, "\n") + "\n"
+		}
 	}
-	out, err := r.renderer.Render(s)
-	if err != nil {
-		return StyleText.Render(s) + "\n"
-	}
-	return strings.TrimRight(out, "\n") + "\n"
+	r.mdCache[s] = out
+	return out
 }
 
 // ---------- Helpers ----------
