@@ -11,7 +11,7 @@ import (
 	"github.com/toeesh/pracq/internal/tui"
 )
 
-const version = "0.1.4"
+const version = "0.1.5"
 
 func main() {
 	cmd := "run"
