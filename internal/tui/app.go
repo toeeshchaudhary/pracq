@@ -100,6 +100,13 @@ type Root struct {
 	statusTo time.Time
 
 	now time.Time
+
+	// Cache of half-block-rendered image thumbnails keyed by absolute path so
+	// we don't re-decode and re-resample on every Bubble Tea Update tick.
+	imgCache map[string]string
+
+	// Detected once at startup.
+	isKitty bool
 }
 
 type session struct {
@@ -159,6 +166,8 @@ func New(cfg Config) (*Root, error) {
 		spinner:  sp,
 		progress: pb,
 		now:      time.Now(),
+		imgCache: map[string]string{},
+		isKitty:  os.Getenv("KITTY_WINDOW_ID") != "" || strings.Contains(os.Getenv("TERM"), "kitty"),
 	}
 	if err := r.loadDecks(); err != nil {
 		return nil, err
@@ -272,6 +281,12 @@ func (r *Root) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case splashDoneMsg:
 		if r.screen == screenSplash {
 			r.screen = screenHome
+		}
+		return r, nil
+
+	case statusMsg:
+		if m.text != "" {
+			r.setStatus(m.text)
 		}
 		return r, nil
 
@@ -1346,9 +1361,10 @@ func (r *Root) updateCard(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 		r.screen = screenSummary
 		return r, nil
 	case "o":
-		// Open the card's figure in the system image viewer, if any.
+		// Open the card's figure full-quality. On Kitty this suspends the TUI
+		// and runs `kitten icat --hold`; elsewhere it hands off to xdg-open.
 		if c.Image != "" {
-			r.openFigure(s.deck, c)
+			return r, r.openFigure(s.deck, c)
 		}
 		return r, nil
 	}
@@ -1497,46 +1513,73 @@ func (r *Root) advance() (tea.Model, tea.Cmd) {
 	return r, nil
 }
 
-// openFigure resolves a card's Image path against its deck's directory and
-// hands it off to xdg-open (Linux) / open (macOS). Fires async so the TUI
-// doesn't block while the viewer launches.
-func (r *Root) openFigure(d *deck.Deck, c deck.Card) {
+// resolveImagePath turns a card's relative image path into an absolute path
+// using the deck file's directory (or the source deck's, for virtual decks).
+func (r *Root) resolveImagePath(d *deck.Deck, c deck.Card) string {
 	if c.Image == "" {
-		return
+		return ""
 	}
-	// Resolve: relative to the deck file's directory if relative.
-	path := c.Image
-	if !filepath.IsAbs(path) {
-		base := filepath.Dir(d.Path)
-		// Virtual combined decks have no Path; fall back to SourceDeck lookup.
-		if base == "" || base == "." {
-			for _, dd := range r.decks {
-				if dd.Name == c.SourceDeck && dd.Path != "" {
-					base = filepath.Dir(dd.Path)
-					break
-				}
+	if filepath.IsAbs(c.Image) {
+		return c.Image
+	}
+	base := filepath.Dir(d.Path)
+	if base == "" || base == "." {
+		for _, dd := range r.decks {
+			if dd.Name == c.SourceDeck && dd.Path != "" {
+				base = filepath.Dir(dd.Path)
+				break
 			}
 		}
-		if base == "" {
-			base = r.cfg.DeckDir
-		}
-		path = filepath.Join(base, c.Image)
+	}
+	if base == "" {
+		base = r.cfg.DeckDir
+	}
+	return filepath.Join(base, c.Image)
+}
+
+// openFigure shows the card's figure in the best available viewer. On Kitty
+// it suspends the TUI and runs `kitten icat --hold` for high-quality inline
+// rendering; on other terminals it hands off to xdg-open / open. Returns a
+// tea.Cmd in the Kitty case so Bubble Tea can release + restore the terminal
+// cleanly.
+func (r *Root) openFigure(d *deck.Deck, c deck.Card) tea.Cmd {
+	path := r.resolveImagePath(d, c)
+	if path == "" {
+		return nil
 	}
 	if _, err := os.Stat(path); err != nil {
 		r.setStatus("figure not found: " + path)
-		return
+		return nil
 	}
+	if r.isKitty {
+		if _, err := exec.LookPath("kitten"); err == nil {
+			// `--hold` keeps the image up and waits for any keypress before
+			// returning, so Bubble Tea doesn't reclaim the screen instantly.
+			cmd := exec.Command("kitten", "icat", "--hold", "--align=center", path)
+			return tea.ExecProcess(cmd, func(err error) tea.Msg {
+				if err != nil {
+					return statusMsg{text: "icat: " + err.Error()}
+				}
+				return nil
+			})
+		}
+	}
+	// Fallback: hand off to the system image viewer asynchronously.
 	opener := "xdg-open"
 	if _, err := exec.LookPath(opener); err != nil {
-		opener = "open" // macOS fallback
+		opener = "open"
 	}
 	cmd := exec.Command(opener, path)
 	if err := cmd.Start(); err != nil {
 		r.setStatus("could not open: " + err.Error())
-		return
+		return nil
 	}
 	r.setStatus("opening figure " + filepath.Base(path))
+	return nil
 }
+
+// statusMsg lets background tasks set the transient status banner.
+type statusMsg struct{ text string }
 
 func (r *Root) viewCard() string {
 	s := r.session
@@ -1595,8 +1638,7 @@ func (r *Root) viewCard() string {
 	b.WriteString(sectionLine("question", innerW, "") + "\n\n")
 	b.WriteString(r.renderMD(c.Front))
 	if c.Image != "" {
-		b.WriteString("\n  " + StyleInfo.Render("▣ figure available") + "  " +
-			StyleMuted.Render("press ") + StyleKeyChip.Render("o") + StyleMuted.Render(" to open in your image viewer") + "\n")
+		b.WriteString("\n" + r.renderImageThumb(s.deck, c, innerW) + "\n")
 	}
 
 	// ── Body: answer or choices ─────────────────────────────────────────
@@ -1766,6 +1808,35 @@ func fmtTime(d time.Duration) string {
 		return fmt.Sprintf("%ds", s)
 	}
 	return fmt.Sprintf("%d:%02d", s/60, s%60)
+}
+
+// renderImageThumb returns a half-block ANSI thumbnail of the card's figure
+// (cached by absolute path). Falls back to a "figure available" hint if the
+// image can't be decoded or doesn't exist.
+func (r *Root) renderImageThumb(d *deck.Deck, c deck.Card, panelInnerW int) string {
+	path := r.resolveImagePath(d, c)
+	if path == "" {
+		return ""
+	}
+	thumb, cached := r.imgCache[path]
+	if !cached {
+		// Reasonable thumb size that fits inside the card panel.
+		w := clamp(panelInnerW-10, 30, 70)
+		h := clamp(r.mainContentHeight()/3, 8, 18)
+		rendered, err := RenderImageBlocks(path, w, h)
+		if err != nil {
+			rendered = ""
+		}
+		r.imgCache[path] = rendered
+		thumb = rendered
+	}
+	hint := "  " + StyleInfo.Render("▣ figure") + "  " +
+		StyleMuted.Render("press ") + StyleKeyChip.Render("o") +
+		StyleMuted.Render(" for full quality")
+	if thumb == "" {
+		return hint
+	}
+	return thumb + "\n" + hint
 }
 
 // sessionFooter renders a small footer with running session stats.
