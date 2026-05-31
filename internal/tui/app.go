@@ -130,8 +130,11 @@ func tickCmd() tea.Cmd {
 // splashDoneMsg fires once after the splash auto-dismiss delay.
 type splashDoneMsg struct{}
 
+// Keep this short — the deck loader runs synchronously in New() before the
+// splash even appears, so by the time the timer fires the data is long ready.
+// 600ms is enough for the eye to register the logo without feeling like a wait.
 func splashTimer() tea.Cmd {
-	return tea.Tick(1500*time.Millisecond, func(time.Time) tea.Msg { return splashDoneMsg{} })
+	return tea.Tick(600*time.Millisecond, func(time.Time) tea.Msg { return splashDoneMsg{} })
 }
 
 func New(cfg Config) (*Root, error) {
