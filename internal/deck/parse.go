@@ -45,6 +45,7 @@ type Card struct {
 	LineNo     int        // 1-based line in source file where Front begins
 	Difficulty Difficulty // air | easy | medium (default) | hard
 	SourceDeck string     // name of the deck this card belongs to (preserved on virtual combined decks)
+	Image      string     // optional path to a figure (relative to the deck file's directory)
 }
 
 type Deck struct {
@@ -62,11 +63,24 @@ type frontmatter struct {
 }
 
 var (
-	hrRE        = regexp.MustCompile(`^\s*---\s*$`)
-	headingRE   = regexp.MustCompile(`^#\s+(.*\S)\s*$`)
-	choiceRE    = regexp.MustCompile(`^\s*[-*]\s+\[( |x|X)\]\s+(.*\S)\s*$`)
+	hrRE         = regexp.MustCompile(`^\s*---\s*$`)
+	headingRE    = regexp.MustCompile(`^#\s+(.*\S)\s*$`)
+	choiceRE     = regexp.MustCompile(`^\s*[-*]\s+\[( |x|X)\]\s+(.*\S)\s*$`)
 	difficultyRE = regexp.MustCompile(`^\[(air|easy|medium|hard)\]\s+`)
+	imageRE      = regexp.MustCompile(`!\[[^\]]*\]\(([^)]+)\)`)
 )
+
+// extractImage finds the first Markdown image reference in a block of text and
+// returns (path, text-with-image-stripped). Empty path if none found.
+func extractImage(s string) (string, string) {
+	m := imageRE.FindStringSubmatchIndex(s)
+	if m == nil {
+		return "", s
+	}
+	path := s[m[2]:m[3]]
+	cleaned := strings.TrimSpace(s[:m[0]] + s[m[1]:])
+	return path, cleaned
+}
 
 // Parse turns the contents of one .md deck file into a Deck.
 // `path` is stored on the Deck for later reference; pass "" if unknown.
@@ -173,12 +187,32 @@ func parseCard(block []string, startLine int) (Card, bool) {
 			// Lines after/around choices that aren't choices contribute to the explanation.
 			explainLines = append(explainLines, l)
 		}
-		// Trim outer blanks from explanation; strip a leading "> " blockquote marker per line
-		// (a common convention) but don't require it.
 		c.Explain = strings.TrimSpace(stripBlockquote(strings.Join(explainLines, "\n")))
 	} else {
 		c.Kind = KindRecall
 		c.Back = strings.TrimSpace(strings.Join(rest, "\n"))
+	}
+
+	// Pull out the first ![](path) image reference found anywhere in the card.
+	if path, cleaned := extractImage(c.Front); path != "" {
+		c.Image = path
+		c.Front = cleaned
+	}
+	if c.Back != "" {
+		if path, cleaned := extractImage(c.Back); path != "" {
+			if c.Image == "" {
+				c.Image = path
+			}
+			c.Back = cleaned
+		}
+	}
+	if c.Explain != "" {
+		if path, cleaned := extractImage(c.Explain); path != "" {
+			if c.Image == "" {
+				c.Image = path
+			}
+			c.Explain = cleaned
+		}
 	}
 
 	return c, true

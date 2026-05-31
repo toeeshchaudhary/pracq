@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -1344,6 +1345,12 @@ func (r *Root) updateCard(m tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc", "q":
 		r.screen = screenSummary
 		return r, nil
+	case "o":
+		// Open the card's figure in the system image viewer, if any.
+		if c.Image != "" {
+			r.openFigure(s.deck, c)
+		}
+		return r, nil
 	}
 	if c.Kind == deck.KindMCQ {
 		return r.updateMCQ(m, c)
@@ -1490,6 +1497,47 @@ func (r *Root) advance() (tea.Model, tea.Cmd) {
 	return r, nil
 }
 
+// openFigure resolves a card's Image path against its deck's directory and
+// hands it off to xdg-open (Linux) / open (macOS). Fires async so the TUI
+// doesn't block while the viewer launches.
+func (r *Root) openFigure(d *deck.Deck, c deck.Card) {
+	if c.Image == "" {
+		return
+	}
+	// Resolve: relative to the deck file's directory if relative.
+	path := c.Image
+	if !filepath.IsAbs(path) {
+		base := filepath.Dir(d.Path)
+		// Virtual combined decks have no Path; fall back to SourceDeck lookup.
+		if base == "" || base == "." {
+			for _, dd := range r.decks {
+				if dd.Name == c.SourceDeck && dd.Path != "" {
+					base = filepath.Dir(dd.Path)
+					break
+				}
+			}
+		}
+		if base == "" {
+			base = r.cfg.DeckDir
+		}
+		path = filepath.Join(base, c.Image)
+	}
+	if _, err := os.Stat(path); err != nil {
+		r.setStatus("figure not found: " + path)
+		return
+	}
+	opener := "xdg-open"
+	if _, err := exec.LookPath(opener); err != nil {
+		opener = "open" // macOS fallback
+	}
+	cmd := exec.Command(opener, path)
+	if err := cmd.Start(); err != nil {
+		r.setStatus("could not open: " + err.Error())
+		return
+	}
+	r.setStatus("opening figure " + filepath.Base(path))
+}
+
 func (r *Root) viewCard() string {
 	s := r.session
 	if s == nil || s.pos >= len(s.queue) {
@@ -1515,6 +1563,9 @@ func (r *Root) viewCard() string {
 		DifficultyBadge(string(c.Difficulty)),
 		StyleSubtle.Render(s.mode.String()),
 		StyleSubtle.Render(fmt.Sprintf("%d / %d", s.pos+1, len(s.queue))),
+	}
+	if c.Image != "" {
+		leftBits = append(leftBits, StyleInfo.Render("▣ figure"))
 	}
 	rightBits := []string{}
 	if s.streak >= 2 {
@@ -1543,6 +1594,10 @@ func (r *Root) viewCard() string {
 	// ── Question ────────────────────────────────────────────────────────
 	b.WriteString(sectionLine("question", innerW, "") + "\n\n")
 	b.WriteString(r.renderMD(c.Front))
+	if c.Image != "" {
+		b.WriteString("\n  " + StyleInfo.Render("▣ figure available") + "  " +
+			StyleMuted.Render("press ") + StyleKeyChip.Render("o") + StyleMuted.Render(" to open in your image viewer") + "\n")
+	}
 
 	// ── Body: answer or choices ─────────────────────────────────────────
 	switch c.Kind {
@@ -1622,6 +1677,9 @@ func (r *Root) viewCard() string {
 			{"1", "again"}, {"2", "hard"}, {"3", "good"}, {"4", "easy"},
 			{"esc", "end"},
 		}
+	}
+	if c.Image != "" {
+		hints = append(hints, Hint{"o", "open figure"})
 	}
 	bread := []string{s.deck.Name, s.mode.String(), fmt.Sprintf("%d/%d", s.pos+1, len(s.queue))}
 	return r.layout(bread, s.deck.Name, body, hints)
